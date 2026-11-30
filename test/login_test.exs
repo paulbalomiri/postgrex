@@ -474,6 +474,71 @@ defmodule LoginTest do
     end
   end
 
+  test "login oauth token is sent and its refusal is reported", context do
+    opts = [hostname: "127.0.0.1", port: oauth_server(), oauth_token: "a.b.c"]
+
+    assert capture_log(fn -> assert_start_and_killed(opts ++ context[:options]) end) =~
+             ~r"\*\* \(Postgrex.Error\) FATAL 28000 \(invalid_authorization_specification\)"
+
+    response = <<"n,,", 1, "auth=Bearer a.b.c", 1, 1>>
+    assert_receive {:oauth_client, initial_response, final_response}
+    assert initial_response == <<"OAUTHBEARER", 0, byte_size(response)::32, response::binary>>
+    assert final_response == <<1>>
+  end
+
+  test "login oauth token function is given the options", context do
+    opts = [
+      hostname: "127.0.0.1",
+      port: oauth_server(),
+      username: "postgrex_oauth",
+      oauth_token: {__MODULE__, :oauth_token}
+    ]
+
+    capture_log(fn -> assert_start_and_killed(opts ++ context[:options]) end)
+
+    assert_receive {:oauth_client, initial_response, _}
+    assert initial_response =~ <<1, "auth=Bearer token.of.postgrex_oauth", 1, 1>>
+  end
+
+  def oauth_token(opts), do: "token.of." <> opts[:username]
+
+  # A server that asks for an OAuth token and refuses it. What the client
+  # sent in the exchange goes to the test process.
+  defp oauth_server do
+    parent = self()
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, {_, port}} = :inet.sockname(listener)
+
+    spawn_link(fn ->
+      {:ok, sock} = :gen_tcp.accept(listener)
+      {:ok, <<size::32>>} = :gen_tcp.recv(sock, 4)
+      {:ok, _startup} = :gen_tcp.recv(sock, size - 4)
+
+      :ok = :gen_tcp.send(sock, backend_message(?R, [<<10::32>>, "OAUTHBEARER", 0, 0]))
+      initial_response = recv_password_message(sock)
+
+      status = ~s({"status":"invalid_token"})
+      :ok = :gen_tcp.send(sock, backend_message(?R, [<<11::32>>, status]))
+      final_response = recv_password_message(sock)
+
+      send(parent, {:oauth_client, initial_response, final_response})
+      error = [?S, "FATAL", 0, ?C, "28000", 0, ?M, "OAuth bearer authentication failed", 0, 0]
+      :ok = :gen_tcp.send(sock, backend_message(?E, error))
+    end)
+
+    port
+  end
+
+  defp backend_message(type, payload) do
+    [type, <<IO.iodata_length(payload) + 4::32>>, payload]
+  end
+
+  defp recv_password_message(sock) do
+    {:ok, <<?p, size::32>>} = :gen_tcp.recv(sock, 5)
+    {:ok, payload} = :gen_tcp.recv(sock, size - 4)
+    payload
+  end
+
   defp assert_start_and_killed(opts) do
     Process.flag(:trap_exit, true)
 

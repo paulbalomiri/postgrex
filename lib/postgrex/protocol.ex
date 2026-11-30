@@ -965,9 +965,9 @@ defmodule Postgrex.Protocol do
             buffer
           )
         else
-          # The password is no longer needed once authenticated,
-          # so we clear it to avoid leaking it in logs
-          status = %{status | opts: Keyword.delete(status.opts, :password)}
+          # The password and the token are no longer needed once authenticated,
+          # so we clear them to avoid leaking them in logs
+          status = %{status | opts: Keyword.drop(status.opts, [:password, :oauth_token])}
           init_recv(s, status, buffer)
         end
 
@@ -1016,6 +1016,19 @@ defmodule Postgrex.Protocol do
     auth_send(s, msg_password(pass: ["md5", digest, 0]), status, buffer)
   end
 
+  defp auth_sasl(s, %{opts: opts} = status, "OAUTHBEARER" <> _, buffer) do
+    token =
+      case Keyword.fetch!(opts, :oauth_token) do
+        {mod, fun} -> apply(mod, fun, [opts])
+        token -> token
+      end
+
+    # RFC 7628: gs2-header kvsep *(key "=" value kvsep) kvsep, where kvsep is 0x01
+    response = ["n,,", 1, "auth=Bearer ", token, 1, 1]
+    size = <<IO.iodata_length(response)::signed-size(32)>>
+    auth_send(s, msg_password(pass: ["OAUTHBEARER", 0, size, response]), status, buffer)
+  end
+
   defp auth_sasl(s, %{channel_binding: channel_binding} = status, mechanisms, buffer) do
     case Postgrex.SCRAM.negotiate_channel_binding(mechanisms, s.sock, channel_binding) do
       {:ok, cb} ->
@@ -1025,6 +1038,12 @@ defmodule Postgrex.Protocol do
       {:error, error} ->
         disconnect(s, error, buffer)
     end
+  end
+
+  # OAUTHBEARER: the server refused the token. A single 0x01 ends our half
+  # of the exchange, and the server then fails the login with its error.
+  defp auth_cont(%{scram_cb: nil} = s, status, _data, buffer) do
+    auth_send(s, msg_password(pass: <<1>>), status, buffer)
   end
 
   defp auth_cont(s, %{opts: opts} = status, data, buffer) do

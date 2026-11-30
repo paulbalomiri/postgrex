@@ -42,6 +42,7 @@ defmodule Postgrex do
           | {:database, String.t()}
           | {:username, String.t()}
           | {:password, String.t()}
+          | {:oauth_token, String.t() | {module, atom}}
           | {:parameters, keyword}
           | {:timeout, timeout}
           | {:connect_timeout, timeout}
@@ -109,6 +110,12 @@ defmodule Postgrex do
     * `:username` - Username (default: PGUSER env variable, then USER env var);
 
     * `:password` - User password (default: PGPASSWORD env variable);
+
+    * `:oauth_token` - The bearer token, such as a JWT, for a server that asks for
+      OAuth authentication (`OAUTHBEARER`, PostgreSQL 18+). Either the token itself or
+      a `{module, function}` tuple, which is invoked with the connection options on
+      every connection attempt and returns the token. The token is sent as is, so it
+      should only be used over SSL connections;
 
     * `:parameters` - Keyword list of connection parameters;
 
